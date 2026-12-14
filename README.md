@@ -114,6 +114,8 @@ The plugin enables the full-width strip when it can read a firmware version that
 | --- | --- | --- | --- |
 | Mirabox N4E | `6603:1007` | `02.014` | `BAT` wire slot 4 |
 | Streonor S10 Pro | `1500:3007` | `02.017` | `BAT` wire slot 5 |
+| Mirabox N4 Pro | `5548:1008` | `02.010` | `BGPIC` 800×160 |
+| Mirabox N4 Pro E | `5548:1021` | `02.010` | `BGPIC` 800×160 |
 | VSDInside N4 Pro | `5548:1023` | `02.010` | `BGPIC` 800×130 |
 
 Set `bgpic = true` at the top level of `config.toml` to try `BGPIC` on any deck recognized by the plugin, including when the firmware version is unavailable. Set `bgpic = false` to disable `BGPIC` or omit it to use the firmware rules above. Restart OpenDeck or reconnect the deck to apply the setting.
