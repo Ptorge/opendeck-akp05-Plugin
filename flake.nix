@@ -118,6 +118,9 @@
               nativeBuildInputs = [ macZigbuild ];
               CARGO_BUILD_TARGET = "${arch}-apple-darwin";
               cargoBuildCommand = "cargoWithProfile zigbuild --target ${arch}-apple-darwin";
+              # Reserve Mach-O header space so adding LC_CODE_SIGNATURE on x86_64 cannot overlap __text.
+              "CARGO_TARGET_${lib.toUpper arch}_APPLE_DARWIN_RUSTFLAGS" =
+                "-C link-arg=-Wl,-headerpad_max_install_names";
               SDKROOT = macSdk;
               MACOSX_DEPLOYMENT_TARGET = "11.3";
               # Zig needs a writable cache even in an isolated Nix build.
@@ -132,7 +135,10 @@
         macUniversal =
           pkgs.runCommand "opendeck-akp05-macos-universal"
             {
-              nativeBuildInputs = [ (if pkgs.stdenv.isDarwin then pkgs.cctools else pkgs.llvmPackages.llvm) ];
+              nativeBuildInputs = [
+                (if pkgs.stdenv.isDarwin then pkgs.cctools else pkgs.llvmPackages.llvm)
+                pkgs.rcodesign
+              ];
             }
             ''
               mkdir -p "$out/bin"
@@ -140,13 +146,37 @@
                 ${macSlice "x86_64"}/bin/opendeck-akp05 \
                 ${macSlice "aarch64"}/bin/opendeck-akp05 \
                 -output "$out/bin/opendeck-akp05"
+              # Crane's post-install reference scrubbing patches /nix/store paths in-place after
+              # Zig linker-signs arm64, invalidating its CodeDirectory page hashes. Re-sign both
+              # slices ad-hoc once the final universal binary is assembled.
+              rcodesign sign \
+                --binary-identifier opendeck-akp05 \
+                --timestamp-url none \
+                "$out/bin/opendeck-akp05"
               ${macLipo} "$out/bin/opendeck-akp05" -verify_arch x86_64 arm64
               for arch in x86_64 arm64; do
                 if ! ${macOtool} -arch "$arch" -l "$out/bin/opendeck-akp05" | grep -E 'minos[[:space:]]+11\.3(\.0)?$' > /dev/null; then
                   echo "macOS $arch release binary does not target macOS 11.3" >&2
                   exit 1
                 fi
+                if ! ${macOtool} -arch "$arch" -l "$out/bin/opendeck-akp05" | grep -q 'cmd LC_CODE_SIGNATURE'; then
+                  echo "macOS $arch release binary is missing LC_CODE_SIGNATURE" >&2
+                  exit 1
+                fi
+                sizeofcmds=$(${macOtool} -arch "$arch" -h "$out/bin/opendeck-akp05" | awk '($1 == "0xfeedfacf" || $1 == "MH_MAGIC_64") { print $7; exit }')
+                text_offset=$(${macOtool} -arch "$arch" -l "$out/bin/opendeck-akp05" | awk '/sectname __text/{found=1} found && /offset /{print $2; exit}')
+                if [ -z "$sizeofcmds" ] || [ -z "$text_offset" ] || (( 32 + sizeofcmds > text_offset )); then
+                  echo "macOS $arch load commands (32 + $sizeofcmds) overlap __text ($text_offset)" >&2
+                  exit 1
+                fi
               done
+              verify_output=$(rcodesign verify "$out/bin/opendeck-akp05" || true)
+              expected_verify=$(printf '@0: no cryptographic signature present\n@1: no cryptographic signature present')
+              if [ "$verify_output" != "$expected_verify" ]; then
+                echo "macOS release binary failed code-signature verification:" >&2
+                echo "$verify_output" >&2
+                exit 1
+              fi
               if ${macOtool} -L "$out/bin/opendeck-akp05" | grep -qE '^[[:space:]]+/nix/store/'; then
                 echo "macOS release binary depends on a Nix store library" >&2
                 exit 1
